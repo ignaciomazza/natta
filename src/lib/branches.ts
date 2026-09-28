@@ -19,8 +19,8 @@ export const branches = [
     addressLine: "Boulevard de Todos los Santos 4380, Vila Marina 1",
     fullAddress:
       "Boulevard de Todos los Santos 4380, Vila Marina 1, Dique Luján, Tigre, Buenos Aires",
-    catalogNote: "Por ahora, sólo Lattas",
-    allowedSizeSlugs: ["latta"],
+    catalogNote: "Todos los tamaños",
+    allowedSizeSlugs: ["latta", "chica", "grande"],
   },
 ] as const;
 
