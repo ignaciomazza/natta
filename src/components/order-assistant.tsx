@@ -815,11 +815,11 @@ export function OrderAssistant() {
       : currentView === "payment"
         ? {
             body:
-              "Elegí si querés pagar con dinero en cuenta, QR o tarjeta. Cuando se acredita, te mostramos el comprobante acá mismo.",
+              "Completá el pago en Mercado Pago. Cuando se acredita, te mostramos el comprobante acá mismo.",
             label: "Último paso",
             notes: [
-              "Dinero en cuenta y QR se abren en Mercado Pago.",
-              "La tarjeta se paga sin salir de Natta.",
+              "Podés pagar con tarjeta sin tener una cuenta de Mercado Pago.",
+              "Al terminar, volvés a Natta para consultar el estado.",
             ],
             title: "Elegí cómo pagar.",
           }
@@ -2079,17 +2079,17 @@ export function OrderAssistant() {
                         <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/10">
                           <CreditCard className="h-5 w-5" />
                         </span>
-                        <h3 className="text-2xl font-semibold">Pagar con Mercado Pago</h3>
+                        <h3 className="text-2xl font-semibold">Pagar con tarjeta o Mercado Pago</h3>
                       </div>
                       <p className="mt-2 max-w-md text-sm leading-6 text-[var(--milk)]/75">
-                        Elegí tarjeta o saldo en Mercado Pago para completar el pago.
+                        Podés ingresar los datos de tu tarjeta de crédito o débito sin tener cuenta de Mercado Pago.
                       </p>
                       <button
                         className="mt-5 inline-flex h-12 items-center justify-center gap-2 rounded-full bg-[var(--milk)] px-5 text-sm font-semibold text-[var(--chocolate-deep)] transition hover:bg-[var(--caramel-soft)]"
                         onClick={openWalletPayment}
                         type="button"
                       >
-                        <span>Continuar al pago</span>
+                        <span>Elegir medio de pago</span>
                         <ArrowRight className="h-4 w-4" />
                       </button>
                     </section>
