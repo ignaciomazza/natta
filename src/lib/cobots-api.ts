@@ -43,8 +43,24 @@ export async function cobotsApi(path: string, body?: unknown) {
   return data;
 }
 
+export async function cobotsJsonBody(request: NextRequest) {
+  try {
+    return await request.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new CobotsApiError(400, { error: "Datos inválidos." });
+    }
+    throw error;
+  }
+}
+
 export function cobotsErrorResponse(error: unknown) {
   if (error instanceof CobotsApiError) {
+    if (error.status === 401 || error.status === 403) {
+      console.error("Cobots rechazó la conexión del servidor", { status: error.status });
+      return NextResponse.json({ error: "No pudimos conectar con Cobots. Intentá nuevamente." },
+        { status: 503, headers: { "Cache-Control": "no-store" } });
+    }
     return NextResponse.json(error.payload, { status: error.status, headers: { "Cache-Control": "no-store" } });
   }
   console.error("No se pudo consultar Cobots", error);
@@ -74,4 +90,3 @@ export async function forwardMercadoPagoWebhook(request: NextRequest) {
   const data = await response.json().catch(() => ({ received: response.ok }));
   return NextResponse.json(data, { status: response.status, headers: { "Cache-Control": "no-store" } });
 }
-

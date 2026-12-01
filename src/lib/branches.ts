@@ -5,8 +5,8 @@ export const branches = [
     name: "Devoto",
     label: "Sucursal Devoto",
     area: "Villa Devoto · CABA",
-    addressLine: "Av. Francisco Beiró 5015, timbre 302",
-    fullAddress: "Av. Francisco Beiró 5015, timbre 302, Villa Devoto, CABA",
+    addressLine: "Quevedo 3430",
+    fullAddress: "Quevedo 3430, Villa Devoto, CABA",
     catalogNote: "Todos los tamaños",
     allowedSizeSlugs: ["latta", "chica", "grande"],
   },
@@ -49,4 +49,12 @@ export function isSizeAvailableAtBranch(
   sizeSlug: string,
 ) {
   return (branch.allowedSizeSlugs as readonly string[]).includes(sizeSlug);
+}
+
+export function branchAllowsDelivery(branch: Pick<Branch, "slug">) {
+  return branch.slug === "nordelta";
+}
+
+export function branchAllowsDeposit(branch: Pick<Branch, "slug">) {
+  return branch.slug === "nordelta";
 }

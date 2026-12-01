@@ -104,7 +104,7 @@ const faq = [
   {
     question: "¿Hacen envíos?",
     answer:
-      "Sí, coordinamos envío por Uber. Para envío se pide el pago total del producto por anticipado.",
+      "En Devoto los pedidos se retiran en Quevedo 3430. Desde Nordelta coordinamos envío por Uber, con el producto pagado por completo.",
   },
 ];
 
@@ -239,7 +239,7 @@ export default async function Home() {
               <p className="mt-4 max-w-lg text-base leading-7 text-[var(--chocolate)]/72 md:mt-6 md:text-lg md:leading-8">
                 48 h de anticipación ·{" "}
                 {isPublicBranchSelectionEnabled ? "Devoto o Nordelta" : "Devoto"}{" "}
-                · envío por Uber.
+                · envíos desde Nordelta.
               </p>
             </div>
             <div className="grid gap-5 sm:grid-cols-3 md:gap-7" data-stagger>
@@ -270,7 +270,7 @@ export default async function Home() {
                   Reservás
                 </p>
                 <p className="mt-2 text-sm leading-6 text-[var(--chocolate)]/72 md:mt-3 md:text-base md:leading-7">
-                  Confirmamos cupo y seña.
+                  Confirmamos cupo y pago.
                 </p>
               </div>
               <div
@@ -285,8 +285,8 @@ export default async function Home() {
                 </p>
                 <p className="mt-2 text-sm leading-6 text-[var(--chocolate)]/72 md:mt-3 md:text-base md:leading-7">
                   {isPublicBranchSelectionEnabled
-                    ? "Por la sucursal elegida o con envío por Uber previamente coordinado."
-                    : "Por Devoto o con envío por Uber previamente coordinado."}
+                    ? "Retiro por Devoto o Nordelta; envío por Uber solo desde Nordelta."
+                    : "Retiro por Quevedo 3430, Villa Devoto."}
                 </p>
               </div>
             </div>

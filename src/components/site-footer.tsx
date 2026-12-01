@@ -165,8 +165,8 @@ const footerLinks = [
   },
   {
     label: "Sucursal Devoto",
-    detail: "Av. Francisco Beiró 5015, timbre 302",
-    href: "https://www.google.com/maps/search/?api=1&query=Av.%20Francisco%20Beir%C3%B3%205015%2C%20Villa%20Devoto%2C%20CABA",
+    detail: "Quevedo 3430",
+    href: "https://www.google.com/maps/search/?api=1&query=Quevedo%203430%2C%20Villa%20Devoto%2C%20CABA",
     icon: GoogleMapsIcon,
     iconClass: "h-12 w-9",
   },

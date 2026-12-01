@@ -15,6 +15,8 @@ import {
 import { SiteFooter } from "@/components/site-footer";
 import { formatDateOnly } from "@/lib/date-only";
 import { cobotsApi, CobotsApiError } from "@/lib/cobots-api";
+import { CouponSavings } from "@/components/coupon-savings";
+import type { AppliedOrderPromotion } from "@/lib/order-quote";
 
 type NattaReceiptPageOrder = {
   publicReceiptCode: string;
@@ -22,6 +24,11 @@ type NattaReceiptPageOrder = {
   amountPaidArs: number;
   amountBalanceArs: number;
   subtotalArs: number;
+  couponCode?: string | null;
+  couponDiscountArs?: number;
+  promotionDiscountArs?: number;
+  appliedPromotions?: AppliedOrderPromotion[];
+  originalSubtotalArs?: number;
   fulfillmentMode: "PICKUP" | "DELIVERY";
   deliveryDate: string;
   notes: string | null;
@@ -48,7 +55,7 @@ const formatMoney = (value: number) =>
   new Intl.NumberFormat("es-AR", {
     style: "currency",
     currency: "ARS",
-    maximumFractionDigits: 0,
+    maximumFractionDigits: Number.isInteger(value) ? 0 : 2,
   }).format(value);
 
 function formatDate(value: string | Date) {
@@ -358,6 +365,16 @@ export default async function ComprobantePage({
                       <p className="text-lg font-medium text-zinc-900">
                         {formatMoney(order.subtotalArs)}
                       </p>
+                      <div className="space-y-2 text-xs">
+                        <CouponSavings
+                          code={order.couponCode ?? null}
+                          discountArs={order.couponDiscountArs ?? 0}
+                          promotionDiscountArs={order.promotionDiscountArs}
+                          appliedPromotions={order.appliedPromotions}
+                          originalSubtotalArs={order.originalSubtotalArs ?? order.subtotalArs}
+                          formatMoney={formatMoney}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>

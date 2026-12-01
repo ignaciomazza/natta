@@ -19,6 +19,8 @@ import { useState, type FormEvent } from "react";
 import { formatDateOnly } from "@/lib/date-only";
 import { getPickupHoursForDate } from "@/lib/pickup-hours";
 import type { Branch } from "@/lib/branches";
+import { CouponSavings } from "@/components/coupon-savings";
+import type { AppliedOrderPromotion } from "@/lib/order-quote";
 
 type LookupMode = "code" | "recovery";
 
@@ -34,6 +36,11 @@ type PublicOrderStatus = {
   fulfillmentMode: string;
   pickupHours: string | null;
   subtotalArs: number;
+  couponCode?: string | null;
+  couponDiscountArs?: number;
+  promotionDiscountArs?: number;
+  appliedPromotions?: AppliedOrderPromotion[];
+  originalSubtotalArs?: number;
   amountPaidArs: number;
   amountBalanceArs: number;
   items: Array<{
@@ -57,7 +64,7 @@ const formatMoney = (value: number) =>
   new Intl.NumberFormat("es-AR", {
     style: "currency",
     currency: "ARS",
-    maximumFractionDigits: 0,
+    maximumFractionDigits: Number.isInteger(value) ? 0 : 2,
   }).format(value);
 
 const formatDate = (value: string) =>
@@ -384,6 +391,14 @@ function OrderStatusResult({ order }: { order: PublicOrderStatus }) {
 
       <div className="grid gap-5 border-t border-[var(--line)] pt-6 sm:grid-cols-[1fr_auto] sm:items-end">
         <div className="space-y-2 text-sm text-[var(--chocolate)]/72">
+          <CouponSavings
+            code={order.couponCode ?? null}
+            discountArs={order.couponDiscountArs ?? 0}
+            promotionDiscountArs={order.promotionDiscountArs}
+            appliedPromotions={order.appliedPromotions}
+            originalSubtotalArs={order.originalSubtotalArs ?? order.subtotalArs}
+            formatMoney={formatMoney}
+          />
           <p className="flex items-center justify-between gap-4">
             <span>Total</span>
             <strong className="font-mono text-[var(--chocolate-deep)]">

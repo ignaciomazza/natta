@@ -1,5 +1,5 @@
 import { type NextRequest } from "next/server";
-import { cobotsApi, cobotsErrorResponse, cobotsResponse } from "@/lib/cobots-api";
+import { cobotsApi, cobotsErrorResponse, cobotsJsonBody, cobotsResponse } from "@/lib/cobots-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,7 +9,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const { orderId } = await params;
     return cobotsResponse(await cobotsApi(
       `/api/storefront/natta/orders/${encodeURIComponent(orderId)}/discard`,
-      await request.json(),
+      await cobotsJsonBody(request),
     ));
   } catch (error) {
     return cobotsErrorResponse(error);

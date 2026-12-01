@@ -19,10 +19,20 @@ import {
   ShoppingBag,
   Store,
   Truck,
-  UserRound,
   X,
 } from "lucide-react";
 import { getFlavorNotice } from "@/lib/flavor-notices";
+import { CouponField } from "@/components/coupon-field";
+import {
+  fetchOrderQuote,
+  OrderQuoteError,
+  type AppliedOrderPromotion,
+  type OrderQuote,
+  type OrderQuoteInput,
+} from "@/lib/order-quote";
+import { CouponSavings } from "@/components/coupon-savings";
+import { OrderContactFields } from "@/components/order-contact-fields";
+import { validateOrderContact } from "@/lib/order-validation";
 import {
   getAvailablePickupCopyForDate,
   getPickupHoursForDate,
@@ -30,6 +40,8 @@ import {
 } from "@/lib/pickup-hours";
 import {
   defaultBranch,
+  branchAllowsDelivery,
+  branchAllowsDeposit,
   getBranchBySlug,
   isPublicBranchSelectionEnabled,
   publicBranches,
@@ -119,6 +131,11 @@ type OrderPaymentsSnapshot = {
     amountPaidArs: number;
     amountBalanceArs: number;
     subtotalArs: number;
+    couponCode?: string | null;
+    couponDiscountArs?: number;
+    promotionDiscountArs?: number;
+    appliedPromotions?: AppliedOrderPromotion[];
+    originalSubtotalArs?: number;
     publicReceiptCode: string;
     preferenceId: string | null;
     checkoutUrl: string | null;
@@ -131,6 +148,8 @@ type OrderPaymentsSnapshot = {
       phone: string;
       email: string | null;
       address: string | null;
+      locality?: string;
+      province?: string;
     };
     items: Array<{
       id: string;
@@ -165,6 +184,13 @@ type QuantityMap = Record<string, number>;
 type StepIndex = 0 | 1 | 2 | 3;
 type AssistantView = "builder" | "payment" | "success";
 type PaymentAmountChoice = "deposit" | "full";
+type OrderQuoteResult = {
+  input: OrderQuoteInput;
+  revision: number;
+  quote: OrderQuote | null;
+  error: string | null;
+  couponError: string | null;
+};
 type FlavorPhoto = {
   src: string;
   alt: string;
@@ -238,8 +264,10 @@ const formatMoney = (value: number) =>
   new Intl.NumberFormat("es-AR", {
     style: "currency",
     currency: "ARS",
-    maximumFractionDigits: 0,
+    maximumFractionDigits: Number.isInteger(value) ? 0 : 2,
   }).format(value);
+
+const formatQuotedMoney = (value: number | null) => value === null ? "—" : formatMoney(value);
 
 const itemKey = (flavorId: string, sizeId: string) => `${flavorId}::${sizeId}`;
 
@@ -505,16 +533,13 @@ function getMobileSizeWeight(size: CatalogSize | undefined) {
   return mobileSizeWeightLabels[size.slug] ?? null;
 }
 
-function isValidContactEmail(value: string) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
-}
-
 export function OrderAssistant() {
   const [selectedBranch, setSelectedBranch] = useState<Branch | null>(null);
   const [urlStateReady, setUrlStateReady] = useState(false);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [step, setStep] = useState<StepIndex>(0);
   const [quantities, setQuantities] = useState<QuantityMap>({});
   const [date, setDate] = useState("");
@@ -526,8 +551,14 @@ export function OrderAssistant() {
     phone: "",
     email: "",
     address: "",
+    locality: "",
+    province: "",
   });
   const [notes, setNotes] = useState("");
+  const [showContactErrors, setShowContactErrors] = useState(false);
+  const [requestedCouponCode, setRequestedCouponCode] = useState<string | null>(null);
+  const [quoteResult, setQuoteResult] = useState<OrderQuoteResult | null>(null);
+  const [quoteRevision, setQuoteRevision] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [loadingPaymentView, setLoadingPaymentView] = useState(false);
@@ -595,7 +626,11 @@ export function OrderAssistant() {
           (item) => !getDayBlockingReason(item, now),
         );
         const firstAvailable = payload.availability[firstAvailableIndex];
-        setDate((chosenDate) => chosenDate || firstAvailable?.date || "");
+        setDate((chosenDate) =>
+          payload.availability.some((day) => day.date === chosenDate)
+            ? chosenDate
+            : firstAvailable?.date || "",
+        );
         setDatePage(firstAvailableIndex >= 0 ? Math.floor(firstAvailableIndex / DATE_PAGE_SIZE) : 0);
       } catch (error) {
         if (cancelled) return;
@@ -608,7 +643,7 @@ export function OrderAssistant() {
     return () => {
       cancelled = true;
     };
-  }, [selectedBranch]);
+  }, [selectedBranch, catalogRevision]);
 
   useEffect(() => {
     if (!photoFlavor) return;
@@ -674,14 +709,6 @@ export function OrderAssistant() {
   }, [catalog, quantities, sizeLookup]);
 
   const totalUnits = selectedItems.reduce((sum, item) => sum + item.quantity, 0);
-  const totalArs = selectedItems.reduce((sum, item) => sum + item.subtotalArs, 0);
-  const resolvedPaymentAmountChoice =
-    mode === "pickup" ? paymentAmountChoice : "full";
-  const pickupDepositArs = Math.ceil(totalArs / 2);
-  const dueNowArs =
-    resolvedPaymentAmountChoice === "deposit" ? pickupDepositArs : totalArs;
-  const balanceArs = Math.max(0, totalArs - dueNowArs);
-
   const availabilityReference = new Date();
   const selectedDay = catalog?.availability.find((item) => item.date === date);
   const selectedDayBlockingReason = selectedDay
@@ -691,6 +718,71 @@ export function OrderAssistant() {
         selectedItems,
       )
     : null;
+  const canQuoteOrder = !loadingCatalog && catalog?.branch.slug === selectedBranch?.slug &&
+    Boolean(selectedDay) && !selectedDayBlockingReason && totalUnits > 0;
+  const quoteInput = useMemo<OrderQuoteInput | null>(() => {
+    if (createdOrderId || step !== 3 || !selectedBranch || !canQuoteOrder) return null;
+    return {
+      branch: selectedBranch.slug,
+      deliveryDate: date,
+      couponCode: requestedCouponCode ?? undefined,
+      items: selectedItems.map(({ flavorId, sizeId, quantity }) => ({ flavorId, sizeId, quantity })),
+    };
+  }, [createdOrderId, step, selectedBranch, canQuoteOrder, date, requestedCouponCode, selectedItems]);
+
+  useEffect(() => {
+    if (!quoteInput) return;
+    const controller = new AbortController();
+    void (async () => {
+      let couponError: string | null = null;
+      try {
+        let quote: OrderQuote;
+        try {
+          quote = await fetchOrderQuote(quoteInput, controller.signal);
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          if (!quoteInput.couponCode || !(error instanceof OrderQuoteError) ||
+              (error.status !== 400 && error.status !== 409)) throw error;
+          couponError = sanitizeUiMessage(error.message);
+          quote = await fetchOrderQuote({ ...quoteInput, couponCode: undefined }, controller.signal);
+        }
+        if (controller.signal.aborted) return;
+        if (quote.totalArs < 1) {
+          throw new Error("El total del pedido debe ser de al menos $1 para continuar con el pago.");
+        }
+        setQuoteResult({ input: quoteInput, revision: quoteRevision, quote, error: null, couponError });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setQuoteResult({
+          input: quoteInput,
+          revision: quoteRevision,
+          quote: null,
+          error: sanitizeUiMessage(error instanceof Error && !(error instanceof TypeError)
+            ? error.message : "No pudimos cotizar tu pedido. Intentá nuevamente."),
+          couponError,
+        });
+      }
+    })();
+    return () => controller.abort();
+  }, [quoteInput, quoteRevision]);
+
+  const currentQuoteResult = quoteResult?.input === quoteInput && quoteResult.revision === quoteRevision
+    ? quoteResult : null;
+  const currentQuote = currentQuoteResult?.quote ?? null;
+  const quotePending = Boolean(quoteInput && !currentQuoteResult);
+  const reviewedCouponCode = currentQuote && !currentQuoteResult?.couponError ? requestedCouponCode : null;
+  const confirmedCouponCode = reviewedCouponCode ? currentQuote?.couponCode ?? null : null;
+  const couponHasDiscount = Boolean(confirmedCouponCode && currentQuote && (
+    currentQuote.discountArs > currentQuote.promotionDiscountArs ||
+    currentQuote.appliedPromotions.some((promotion) => promotion.code === confirmedCouponCode)
+  ));
+  const totalArs = currentQuote?.totalArs ?? null;
+  const resolvedPaymentAmountChoice =
+    mode === "pickup" && selectedBranch && branchAllowsDeposit(selectedBranch) ? paymentAmountChoice : "full";
+  const pickupDepositArs = totalArs === null ? null : Math.min(totalArs, Math.ceil(totalArs / 2));
+  const dueNowArs = resolvedPaymentAmountChoice === "deposit" ? pickupDepositArs : totalArs;
+  const balanceArs = totalArs !== null && dueNowArs !== null ? Math.max(0, totalArs - dueNowArs) : 0;
+
   const availabilityPageCount = Math.max(
     1,
     Math.ceil((catalog?.availability.length ?? 0) / DATE_PAGE_SIZE),
@@ -724,12 +816,16 @@ export function OrderAssistant() {
         unitPriceArs: item.unitPriceArs,
         subtotalArs: item.subtotalArs,
       }))
-    : selectedItems.map((item) => ({
-        key: `${item.flavorId}-${item.sizeId}`,
-        title: `${item.quantity} x ${item.flavorName} ${item.sizeName}`,
-        unitPriceArs: item.unitPriceArs,
-        subtotalArs: item.subtotalArs,
-      }));
+    : (currentQuote?.items ?? selectedItems).map((item, index) => {
+        const selection = selectedItems.find((candidate) =>
+          candidate.flavorId === item.flavorId && candidate.sizeId === item.sizeId);
+        return {
+          key: `${item.flavorId}-${item.sizeId}-${index}`,
+          title: `${item.quantity} x ${selection?.flavorName ?? ""} ${selection?.sizeName ?? ""}`.trim(),
+          unitPriceArs: item.unitPriceArs,
+          subtotalArs: item.subtotalArs,
+        };
+      });
 
   const summaryDate = paymentSnapshot?.order.deliveryDate ?? date;
   const summaryMode = paymentSnapshot?.order.fulfillmentMode ?? mode;
@@ -741,6 +837,11 @@ export function OrderAssistant() {
   );
   const summaryPickupHours = getPickupHoursForDate(summaryDate, summaryDay);
   const summaryTotalArs = paymentSnapshot?.order.subtotalArs ?? totalArs;
+  const summaryCouponCode = paymentSnapshot ? paymentSnapshot.order.couponCode ?? null : confirmedCouponCode;
+  const summaryDiscountArs = paymentSnapshot?.order.couponDiscountArs ?? currentQuote?.discountArs ?? 0;
+  const summaryPromotionDiscountArs = paymentSnapshot?.order.promotionDiscountArs ?? currentQuote?.promotionDiscountArs ?? 0;
+  const summaryPromotions = paymentSnapshot?.order.appliedPromotions ?? currentQuote?.appliedPromotions;
+  const summaryOriginalSubtotalArs = paymentSnapshot?.order.originalSubtotalArs ?? currentQuote?.originalSubtotalArs ?? summaryTotalArs ?? 0;
   const summaryBalanceArs = paymentSnapshot?.order.amountBalanceArs ?? balanceArs;
   const snapshotAmountRequiredArs = paymentSnapshot
     ? Math.max(
@@ -757,28 +858,17 @@ export function OrderAssistant() {
       : "payment"
     : "builder";
 
-  const hasContact =
-    Boolean(customer.name.trim()) &&
-    Boolean(customer.phone.trim()) &&
-    isValidContactEmail(customer.email);
-  const hasDeliveryAddress =
-    !isDeliveryMode(mode) || Boolean(customer.address.trim());
-  const canSubmit =
-    !submitting &&
-    totalUnits > 0 &&
-    Boolean(date) &&
-    !selectedDayBlockingReason &&
-    hasContact &&
-    hasDeliveryAddress;
+  const contactValidation = validateOrderContact(customer, mode, notes);
+  const canPrepareOrder = !submitting && Boolean(currentQuote);
 
   const canAdvance =
     step === 0
       ? totalUnits > 0
       : step === 1
-        ? totalUnits > 0 && !selectedDayBlockingReason
+        ? totalUnits > 0 && Boolean(selectedDay) && !selectedDayBlockingReason
         : step === 2
-          ? totalUnits > 0 && !selectedDayBlockingReason
-          : canSubmit;
+          ? totalUnits > 0 && Boolean(selectedDay) && !selectedDayBlockingReason
+          : canPrepareOrder;
 
   const canOpenStep = (targetStep: number) => {
     if (targetStep <= step) {
@@ -788,10 +878,10 @@ export function OrderAssistant() {
       return totalUnits > 0;
     }
     if (targetStep === 2) {
-      return totalUnits > 0 && !selectedDayBlockingReason;
+      return totalUnits > 0 && Boolean(selectedDay) && !selectedDayBlockingReason;
     }
     if (targetStep === 3) {
-      return totalUnits > 0 && !selectedDayBlockingReason;
+      return totalUnits > 0 && Boolean(selectedDay) && !selectedDayBlockingReason;
     }
     return false;
   };
@@ -856,6 +946,7 @@ export function OrderAssistant() {
   }
 
   function chooseBranch(branch: Branch) {
+    setRequestedCouponCode(null);
     setSelectedBranch(branch);
     setCatalog(null);
     setLoadingCatalog(true);
@@ -865,7 +956,7 @@ export function OrderAssistant() {
     setDatePage(0);
     setStep(0);
     setMode("pickup");
-    setPaymentAmountChoice("deposit");
+    setPaymentAmountChoice(branchAllowsDeposit(branch) ? "deposit" : "full");
     setSubmitError(null);
 
     const nextUrl = new URL(window.location.href);
@@ -999,7 +1090,7 @@ export function OrderAssistant() {
     setDate(deliveryDate);
     setMode(isDeliveryMode(payload.order.fulfillmentMode) ? "delivery" : "pickup");
     setPaymentAmountChoice(
-      !isDeliveryMode(payload.order.fulfillmentMode) && payload.order.amountBalanceArs > 0
+      !isDeliveryMode(payload.order.fulfillmentMode) && payload.order.amountDueNowArs < payload.order.subtotalArs
         ? "deposit"
         : "full",
     );
@@ -1007,15 +1098,19 @@ export function OrderAssistant() {
       name: payload.order.customer.name,
       phone: payload.order.customer.phone,
       email: payload.order.customer.email ?? "",
+      locality: payload.order.customer.locality ?? "",
+      province: payload.order.customer.province ?? "",
       address:
         payload.order.deliveryAddress ??
         payload.order.customer.address ??
         "",
     });
     setNotes(payload.order.notes ?? "");
+    setRequestedCouponCode(payload.order.couponCode ?? null);
     setQuantities(() =>
       payload.order.items.reduce<QuantityMap>((accumulator, item) => {
-        accumulator[itemKey(item.flavorId, item.sizeId)] = item.quantity;
+        const key = itemKey(item.flavorId, item.sizeId);
+        accumulator[key] = (accumulator[key] ?? 0) + item.quantity;
         return accumulator;
       }, {}),
     );
@@ -1096,6 +1191,8 @@ export function OrderAssistant() {
     setCheckingStatus(false);
     setSubmitError(message);
     setStep(targetStep);
+    setLoadingCatalog(true);
+    setCatalogRevision((current) => current + 1);
 
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete("order");
@@ -1118,6 +1215,7 @@ export function OrderAssistant() {
   }
 
   async function returnToBuilder(targetStep: StepIndex) {
+    if (loadingPaymentView || checkingStatus) return;
     if (!createdOrderId || hasApprovedPayment) {
       setStep(targetStep);
       requestAnimationFrame(() => {
@@ -1170,12 +1268,18 @@ export function OrderAssistant() {
   }
 
   async function createOrderAndPreparePayment() {
-    if (!catalog || !selectedBranch || !canSubmit || creatingOrderRef.current) return;
-
-    if (selectedDayBlockingReason) {
-      setSubmitError(`La fecha elegida no está disponible: ${selectedDayBlockingReason}.`);
+    if (!contactValidation.success) {
+      setShowContactErrors(true);
+      const firstField = Object.keys(contactValidation.fieldErrors)[0];
+      requestAnimationFrame(() => {
+        const field = document.getElementById(`order-${firstField}`);
+        field?.focus({ preventScroll: true });
+        field?.scrollIntoView({ block: "center" });
+      });
       return;
     }
+
+    if (!quoteInput || !currentQuote || !canPrepareOrder || creatingOrderRef.current) return;
 
     creatingOrderRef.current = true;
     setSubmitting(true);
@@ -1190,22 +1294,18 @@ export function OrderAssistant() {
 
     try {
       const orderPayload = {
-        branch: selectedBranch.slug,
-        deliveryDate: date,
+        branch: quoteInput.branch,
+        deliveryDate: quoteInput.deliveryDate,
         fulfillmentMode: mode,
         paymentOption: resolvedPaymentAmountChoice,
         customer: {
-          name: customer.name,
-          phone: customer.phone,
-          email: customer.email,
-          address: customer.address || undefined,
+          ...contactValidation.customer,
+          address: contactValidation.customer.address || undefined,
         },
-        notes: notes || undefined,
-        items: selectedItems.map((item) => ({
-          flavorId: item.flavorId,
-          sizeId: item.sizeId,
-          quantity: item.quantity,
-        })),
+        notes: contactValidation.notes || undefined,
+        couponCode: confirmedCouponCode ?? undefined,
+        expectedSubtotal: currentQuote.totalArs,
+        items: quoteInput.items,
       };
 
       const signature = JSON.stringify(orderPayload);
@@ -1229,6 +1329,9 @@ export function OrderAssistant() {
           }
         | null;
 
+      if (createOrderResponse.status === 409) {
+        setQuoteRevision((current) => current + 1);
+      }
       if (!createOrderResponse.ok || !createOrderResult?.orderId) {
         throw new Error(createOrderResult?.error ?? "No se pudo crear el pedido");
       }
@@ -1320,7 +1423,7 @@ export function OrderAssistant() {
       <div className="grid grid-cols-4 gap-1.5 sm:gap-2.5">
         {steps.map((item, index) => {
           const isActive = activeStep === index;
-          const isDisabled = interactive ? !canOpenStep(index) : true;
+          const isDisabled = !interactive || submitting || loadingPaymentView || !canOpenStep(index);
 
           return (
             <button
@@ -1509,6 +1612,7 @@ export function OrderAssistant() {
           className="w-full min-w-0 scroll-mt-20 overflow-visible p-0 text-[var(--chocolate)] sm:rounded-[24px] sm:bg-[var(--milk)] sm:p-6 sm:image-shadow md:scroll-mt-24 lg:max-w-[70rem] lg:p-8 xl:max-w-[74rem]"
           data-testid="order-assistant"
           id="pedido-asistido"
+          noValidate
           onSubmit={handleBuilderSubmit}
         >
           <div className="mb-4 border-b border-[var(--line)] pb-4 sm:mb-6 sm:pb-5">
@@ -1739,7 +1843,7 @@ export function OrderAssistant() {
                   Entrega
                 </p>
                 <p className="mt-1.5 hidden text-sm leading-6 text-[var(--chocolate)]/68 md:block">
-                  Elegí si retirás por {activeBranch.name} o si coordinamos envío por Uber.
+                  {branchAllowsDelivery(activeBranch) ? `Elegí si retirás por ${activeBranch.name} o si coordinamos envío por Uber.` : "Retirá tu pedido en Quevedo 3430, Villa Devoto."}
                 </p>
               </div>
 
@@ -1759,8 +1863,9 @@ export function OrderAssistant() {
                   <span className="mt-1 block text-sm opacity-80">
                     {activeBranch.addressLine}
                   </span>
-                  <span className="mt-1 block text-sm opacity-70">50% o total desde la web</span>
+                  <span className="mt-1 block text-sm opacity-70">{branchAllowsDeposit(activeBranch) ? "50% o total desde la web" : "Pago completo desde la web"}</span>
                 </button>
+                {branchAllowsDelivery(activeBranch) ? (
                 <button
                   className={`order-card rounded-[1rem] p-3 text-left transition sm:rounded-[1.35rem] sm:p-4 ${
                     mode === "delivery"
@@ -1775,77 +1880,37 @@ export function OrderAssistant() {
                   <span className="block font-semibold">Uber</span>
                   <span className="mt-1 block text-sm opacity-80">Pago desde la web del producto</span>
                 </button>
+                ) : null}
               </div>
             </section>
           ) : null}
 
           {step === 3 ? (
             <section className="step-panel mt-5 grid gap-5 sm:mt-7 sm:gap-7 xl:grid-cols-[1fr_0.82fr]">
-              <div className="order-card space-y-4 rounded-[20px] bg-[var(--cream)] p-4 shadow-[0_10px_24px_rgba(43,26,24,0.09)] sm:space-y-5 sm:rounded-[24px] sm:p-5">
-                <div>
-                  <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-[var(--sage)] sm:text-sm sm:tracking-[0.2em]">
-                    <UserRound className="h-4 w-4" />
-                    Datos de contacto
-                  </p>
-                  <p className="mt-1.5 hidden text-sm leading-6 text-[var(--chocolate)]/68 md:block">
-                    Natta usa estos datos para enviarte el comprobante y coordinar el pedido.
-                  </p>
-                </div>
-
-                <label className="flex flex-col gap-3">
-                  <span className="text-sm font-medium">Nombre</span>
-                  <input
-                    className="h-12 w-full rounded-[1rem] bg-white/68 px-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.86),0_5px_14px_rgba(43,26,24,0.06)] outline-none transition focus:bg-white focus:shadow-[inset_0_0_0_1px_rgba(64,58,55,0.18),0_7px_18px_rgba(43,26,24,0.08)] sm:h-14 sm:rounded-[1.25rem]"
-                    onChange={(event) => updateCustomer("name", event.target.value)}
-                    placeholder="Tu nombre"
-                    value={customer.name}
-                  />
-                </label>
-
-                <label className="flex flex-col gap-3">
-                  <span className="text-sm font-medium">Teléfono</span>
-                  <input
-                    className="h-12 w-full rounded-[1rem] bg-white/68 px-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.86),0_5px_14px_rgba(43,26,24,0.06)] outline-none transition focus:bg-white focus:shadow-[inset_0_0_0_1px_rgba(64,58,55,0.18),0_7px_18px_rgba(43,26,24,0.08)] sm:h-14 sm:rounded-[1.25rem]"
-                    onChange={(event) => updateCustomer("phone", event.target.value)}
-                    placeholder="Para recibir confirmación"
-                    value={customer.phone}
-                  />
-                </label>
-
-                <label className="flex flex-col gap-3">
-                  <span className="text-sm font-medium">Email</span>
-                  <input
-                    autoComplete="email"
-                    className="h-12 w-full rounded-[1rem] bg-white/68 px-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.86),0_5px_14px_rgba(43,26,24,0.06)] outline-none transition focus:bg-white focus:shadow-[inset_0_0_0_1px_rgba(64,58,55,0.18),0_7px_18px_rgba(43,26,24,0.08)] sm:h-14 sm:rounded-[1.25rem]"
-                    onChange={(event) => updateCustomer("email", event.target.value)}
-                    placeholder="Para enviarte el comprobante"
-                    type="email"
-                    value={customer.email}
-                  />
-                </label>
-
-                {mode === "delivery" ? (
-                  <label className="flex flex-col gap-3">
-                    <span className="text-sm font-medium">Dirección</span>
-                    <input
-                      className="h-12 w-full rounded-[1rem] bg-white/68 px-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.86),0_5px_14px_rgba(43,26,24,0.06)] outline-none transition focus:bg-white focus:shadow-[inset_0_0_0_1px_rgba(64,58,55,0.18),0_7px_18px_rgba(43,26,24,0.08)] sm:h-14 sm:rounded-[1.25rem]"
-                      onChange={(event) => updateCustomer("address", event.target.value)}
-                      placeholder="Calle, número, piso o departamento"
-                      value={customer.address}
-                    />
-                  </label>
-                ) : null}
-
-                <label className="flex flex-col gap-3">
-                  <span className="text-sm font-medium">Notas</span>
-                  <textarea
-                    className="min-h-20 w-full resize-none rounded-[1rem] bg-white/68 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.86),0_5px_14px_rgba(43,26,24,0.06)] outline-none transition focus:bg-white focus:shadow-[inset_0_0_0_1px_rgba(64,58,55,0.18),0_7px_18px_rgba(43,26,24,0.08)] sm:min-h-24 sm:rounded-[1.25rem]"
-                    onChange={(event) => setNotes(event.target.value)}
-                    placeholder="Horario preferido o aclaraciones."
-                    value={notes}
-                  />
-                </label>
+              <div className="rounded-[20px] bg-[var(--cream)] p-4 sm:rounded-[24px] sm:p-5 xl:col-span-2">
+                <CouponField
+                  requestedCode={requestedCouponCode}
+                  appliedCode={confirmedCouponCode ?? reviewedCouponCode}
+                  hasDiscount={couponHasDiscount}
+                  loading={quotePending && Boolean(requestedCouponCode)}
+                  disabled={submitting || !quoteInput}
+                  error={currentQuoteResult?.couponError ?? null}
+                  onApply={(code) => {
+                    if (code === requestedCouponCode) setQuoteRevision((current) => current + 1);
+                    setRequestedCouponCode(code);
+                  }}
+                  onRemove={() => setRequestedCouponCode(null)}
+                />
               </div>
+              <OrderContactFields
+                customer={customer}
+                delivery={mode === "delivery"}
+                notes={notes}
+                errors={contactValidation.fieldErrors}
+                showErrors={showContactErrors}
+                onCustomerChange={updateCustomer}
+                onNotesChange={setNotes}
+              />
 
               <aside className="order-card rounded-[20px] bg-[var(--cream)] p-4 shadow-[0_10px_24px_rgba(43,26,24,0.09)] sm:rounded-[24px] sm:p-5">
                 <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-[var(--sage)] sm:text-sm sm:tracking-[0.2em]">
@@ -1861,11 +1926,13 @@ export function OrderAssistant() {
                     >
                       <div>
                         <p className="font-medium text-[var(--chocolate-deep)]">{item.title}</p>
-                        <p className="mt-1 text-[var(--chocolate)]/62">
-                          {formatMoney(item.unitPriceArs)} c/u
-                        </p>
+                        {currentQuote ? (
+                          <p className="mt-1 text-[var(--chocolate)]/62">
+                            {formatMoney(item.unitPriceArs)} c/u
+                          </p>
+                        ) : null}
                       </div>
-                      <p className="font-mono">{formatMoney(item.subtotalArs)}</p>
+                      {currentQuote ? <p className="font-mono">{formatMoney(item.subtotalArs)}</p> : null}
                     </div>
                   ))}
                 </div>
@@ -1897,13 +1964,21 @@ export function OrderAssistant() {
                       </strong>
                     </div>
                   ) : null}
+                  <CouponSavings
+                    code={summaryCouponCode}
+                    discountArs={summaryDiscountArs}
+                    promotionDiscountArs={summaryPromotionDiscountArs}
+                    appliedPromotions={summaryPromotions}
+                    originalSubtotalArs={summaryOriginalSubtotalArs}
+                    formatMoney={formatMoney}
+                  />
                   <div className="flex justify-between gap-4">
                     <span>Total</span>
-                    <strong className="font-mono">{formatMoney(summaryTotalArs)}</strong>
+                    <strong className="font-mono">{formatQuotedMoney(summaryTotalArs)}</strong>
                   </div>
                 </div>
 
-                {mode === "pickup" ? (
+                {mode === "pickup" && branchAllowsDeposit(activeBranch) ? (
                   <div className="mt-4 rounded-2xl bg-[var(--milk)] p-3 shadow-[0_6px_16px_rgba(43,26,24,0.06)] sm:mt-5 sm:p-4">
                     <p className="text-[0.68rem] uppercase tracking-[0.18em] text-[var(--sage)] sm:text-xs sm:tracking-[0.2em]">
                       Forma de abono
@@ -1915,6 +1990,7 @@ export function OrderAssistant() {
                             ? "bg-[var(--chocolate)] text-[var(--milk)] shadow-[0_8px_20px_rgba(43,26,24,0.14)]"
                             : "bg-white/68 text-[var(--chocolate)] shadow-[0_4px_12px_rgba(43,26,24,0.045)] hover:bg-white"
                         }`}
+                        disabled={submitting}
                         onClick={() => setPaymentAmountChoice("deposit")}
                         type="button"
                       >
@@ -1923,7 +1999,7 @@ export function OrderAssistant() {
                           50% ahora
                         </span>
                         <span className="mt-1 block font-mono text-xs opacity-80">
-                          {formatMoney(pickupDepositArs)}
+                          {formatQuotedMoney(pickupDepositArs)}
                         </span>
                         <span className="mt-1 block text-xs leading-5 opacity-75">
                           El resto al retirar.
@@ -1936,6 +2012,7 @@ export function OrderAssistant() {
                             ? "bg-[var(--chocolate)] text-[var(--milk)] shadow-[0_8px_20px_rgba(43,26,24,0.14)]"
                             : "bg-white/68 text-[var(--chocolate)] shadow-[0_4px_12px_rgba(43,26,24,0.045)] hover:bg-white"
                         }`}
+                        disabled={submitting}
                         onClick={() => setPaymentAmountChoice("full")}
                         type="button"
                       >
@@ -1944,7 +2021,7 @@ export function OrderAssistant() {
                           100% ahora
                         </span>
                         <span className="mt-1 block font-mono text-xs opacity-80">
-                          {formatMoney(totalArs)}
+                          {formatQuotedMoney(totalArs)}
                         </span>
                         <span className="mt-1 block text-xs leading-5 opacity-75">
                           Sin saldo pendiente.
@@ -1954,16 +2031,36 @@ export function OrderAssistant() {
                   </div>
                 ) : null}
 
-                <div className="mt-4 rounded-2xl bg-[var(--milk)] p-3 shadow-[0_6px_16px_rgba(43,26,24,0.06)] sm:mt-5 sm:p-4">
+                <div className="mt-4 rounded-2xl bg-[var(--milk)] p-3 shadow-[0_6px_16px_rgba(43,26,24,0.06)] sm:mt-5 sm:p-4" aria-live="polite">
                   <p className="text-[0.68rem] uppercase tracking-[0.18em] text-[var(--sage)] sm:text-xs sm:tracking-[0.2em]">
                     A pagar ahora
                   </p>
-                  <p className="mt-2 font-display text-3xl text-[var(--chocolate-deep)] sm:text-4xl">
-                    {formatMoney(dueNowArs)}
-                  </p>
-                  <p className="mt-2 text-sm leading-6 text-[var(--chocolate)]/70">
-                    {getDueCopy(mode, balanceArs)}
-                  </p>
+                  {dueNowArs !== null ? (
+                    <>
+                      <p className="mt-2 font-display text-3xl text-[var(--chocolate-deep)] sm:text-4xl">
+                        {formatMoney(dueNowArs)}
+                      </p>
+                      <p className="mt-2 text-sm leading-6 text-[var(--chocolate)]/70">
+                        {getDueCopy(mode, balanceArs)}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="mt-2 text-sm leading-6 text-[var(--chocolate)]/70">
+                      {quotePending ? "Calculando el total…" : !quoteInput ? "Revisá la fecha y los productos de tu pedido." : null}
+                    </p>
+                  )}
+                  {currentQuoteResult?.error ? (
+                    <div className="mt-2 text-sm">
+                      <p className="text-red-700">{currentQuoteResult.error}</p>
+                      <button
+                        className="mt-2 min-h-10 font-semibold text-[var(--sage)] underline underline-offset-4"
+                        onClick={() => setQuoteRevision((current) => current + 1)}
+                        type="button"
+                      >
+                        Volver a cotizar
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </aside>
             </section>
@@ -1974,7 +2071,7 @@ export function OrderAssistant() {
           <div className="mt-5 flex flex-col-reverse gap-3 pt-1 sm:mt-7 sm:flex-row sm:items-center sm:justify-between">
             <button
               className="inline-flex h-11 items-center justify-center rounded-full bg-white/68 px-5 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--chocolate)] shadow-[0_5px_14px_rgba(43,26,24,0.06)] transition hover:bg-white hover:shadow-[0_7px_18px_rgba(43,26,24,0.09)] disabled:opacity-0 sm:h-12 sm:text-sm"
-              disabled={step === 0}
+              disabled={step === 0 || submitting}
               onClick={goToPreviousStep}
               type="button"
             >
@@ -2072,6 +2169,21 @@ export function OrderAssistant() {
                     Elegí cómo pagar
                   </p>
                   </div>
+
+                  {!summaryCouponCode && paymentSnapshot?.order.status === "PENDING" ? (
+                    <div className="mt-5 border-t border-[var(--line)] pt-4">
+                      <p className="text-sm text-[var(--chocolate)]/75">¿Tenés un cupón de descuento?</p>
+                      <button
+                        className="mt-2 inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--sage)] underline underline-offset-4 transition hover:text-[var(--chocolate)] disabled:opacity-50"
+                        disabled={submitting || checkingStatus || loadingPaymentView}
+                        onClick={() => { void returnToBuilder(3); }}
+                        type="button"
+                      >
+                        Volver al resumen para aplicar un cupón
+                        <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : null}
 
                   {checkoutSession ? (
                     <section className="mt-5 rounded-[24px] bg-[linear-gradient(145deg,#413935_0%,#2b2521_100%)] p-5 text-[var(--milk)] shadow-[0_12px_26px_rgba(43,26,24,0.16)]">
@@ -2214,9 +2326,17 @@ export function OrderAssistant() {
                         </strong>
                       </div>
                     ) : null}
+                    <CouponSavings
+                      code={summaryCouponCode}
+                      discountArs={summaryDiscountArs}
+                      promotionDiscountArs={summaryPromotionDiscountArs}
+                      appliedPromotions={summaryPromotions}
+                      originalSubtotalArs={summaryOriginalSubtotalArs}
+                      formatMoney={formatMoney}
+                    />
                     <div className="flex justify-between gap-4">
                       <span>Total</span>
-                      <strong className="font-mono">{formatMoney(summaryTotalArs)}</strong>
+                      <strong className="font-mono">{formatQuotedMoney(summaryTotalArs)}</strong>
                     </div>
                   </div>
 
@@ -2225,10 +2345,12 @@ export function OrderAssistant() {
                       A pagar ahora
                     </p>
                     <p className="mt-2 font-display text-3xl text-[var(--chocolate-deep)] sm:text-4xl">
-                      {formatMoney(summaryDueNowArs)}
+                      {formatQuotedMoney(summaryDueNowArs)}
                     </p>
                     <p className="mt-2 text-sm leading-6 text-[var(--chocolate)]/70">
-                      {getDueCopy(summaryMode, summaryBalanceArs)}
+                      {summaryDueNowArs !== null
+                        ? getDueCopy(summaryMode, Math.max(0, summaryBalanceArs - summaryDueNowArs))
+                        : null}
                     </p>
                   </div>
                 </aside>
@@ -2337,9 +2459,17 @@ export function OrderAssistant() {
                     </strong>
                   </div>
                 ) : null}
+                <CouponSavings
+                  code={summaryCouponCode}
+                  discountArs={summaryDiscountArs}
+                  promotionDiscountArs={summaryPromotionDiscountArs}
+                  appliedPromotions={summaryPromotions}
+                  originalSubtotalArs={summaryOriginalSubtotalArs}
+                  formatMoney={formatMoney}
+                />
                 <div className="flex justify-between gap-4">
                   <span>Total</span>
-                  <strong className="font-mono">{formatMoney(summaryTotalArs)}</strong>
+                  <strong className="font-mono">{formatQuotedMoney(summaryTotalArs)}</strong>
                 </div>
               </div>
 
@@ -2348,7 +2478,7 @@ export function OrderAssistant() {
                   Cobrado ahora
                 </p>
                 <p className="mt-2 font-display text-3xl text-[var(--chocolate-deep)] sm:text-4xl">
-                  {formatMoney(summaryPaidArs || summaryDueNowArs)}
+                  {formatQuotedMoney(summaryPaidArs || summaryDueNowArs)}
                 </p>
                 <p className="mt-2 text-sm leading-6 text-[var(--chocolate)]/70">
                   {summaryBalanceArs > 0

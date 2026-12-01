@@ -10,11 +10,13 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test": "node --import tsx --test tests/*.test.ts",
     "assets:optimize": "node scripts/optimize-static-images.mjs",
     "assets:placeholder": "node scripts/generate-placeholder-assets.mjs",
     "assets:favicon": "node scripts/generate-brand-icons.mjs"
   },
   "dependencies": {
+    "libphonenumber-js": "^1.13.15",
     "lucide-react": "^1.14.0",
     "next": "^16.2.9",
     "react": "19.2.4",
@@ -29,6 +31,7 @@
     "eslint-config-next": "^16.2.9",
     "sharp": "^0.34.5",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   },
   "overrides": {
